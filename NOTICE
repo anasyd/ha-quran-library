@@ -1,0 +1,11 @@
+Quran Library is an independent integration by anasyd.
+The MIT license covers this repository's software. It grants no rights to
+third-party content, audio recordings, reciters' names or trademarks.
+
+Recitations and catalogue data are provided by MP3Quran.net.
+Each recording is credited to the reciter shown in the panel.
+The integration retrieves audio on demand. No recordings ship with it.
+MP3Quran's permissions for copying and linking are published at
+https://www.mp3quran.net/eng/contact-us and
+https://apiquran.mp3quran.net/eng/privacy/
+API documentation: https://docs.mp3quran.net/play-audio

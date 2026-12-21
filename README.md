@@ -36,3 +36,7 @@ The server queries the catalogue and requested recordings. Playback also connect
 ## Development
 
 Run `python3 tests/live.py` with aiohttp and requests installed to check the current catalogue and one temporary MP3 download. Run `python3 tests/panel.py` with Playwright Chromium installed for mobile and desktop UI tests using simulated HA responses. No real speaker is controlled by these tests.
+
+## License and attribution
+
+The software is available under the [MIT License](LICENSE). The recitations and catalogue come from [MP3Quran](https://mp3quran.net/). The reciters are credited in the panel. See the [attribution notice](NOTICE) and [MP3Quran's permissions](https://www.mp3quran.net/eng/contact-us) for the recordings.
