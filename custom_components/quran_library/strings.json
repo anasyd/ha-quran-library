@@ -1,0 +1,10 @@
+{
+  "config": {
+    "step": {"user": {
+      "title": "Quran Library",
+      "description": "Browse MP3Quran and listen without an account. Optional downloads go into a Quran subfolder. Only administrators can save files on this server.",
+      "data": {"directory":"Media directory"}
+    }},
+    "abort": {"single_instance_allowed":"Quran Library is already configured."}
+  }
+}
