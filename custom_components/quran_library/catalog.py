@@ -42,6 +42,8 @@ class Library:
         self.session = session
         self.folder = folder
         self.cache = None
+        self.cache_store = None
+        self.stale = False
         self.lock = asyncio.Lock()
         self.task = None
         self.progress = {}
@@ -70,43 +72,72 @@ class Library:
             path = page.get("links", {}).get("next")
         return rows
 
-    async def catalog(self):
+    async def catalog(self, refresh=False):
+        if self.cache and not refresh:
+            return self.cache[1]
         async with self.lock:
-            if self.cache and self.cache[0] > time.monotonic():
+            if self.cache and not refresh:
                 return self.cache[1]
-            people, recs, chapters = await asyncio.gather(
-                self.pages("reciters"),
-                self.pages("recitations"),
-                self.get("/v4/surahs"),
-            )
-            names = {p["code"]: p.get("name_latin") or p["name"] for p in people}
-            self.records = {
-                r["code"]: dict(
-                    code=r["code"],
-                    name=names.get(r["reciter"]["code"]) or r["reciter"]["name"],
-                    arabic=r["reciter"]["name"],
-                    style=r.get("style") or "",
-                    reading=", ".join(
-                        w["code"].replace("_", " ") for w in r["riwayahs"]
-                    ),
-                    numbers=r["coverage"]["surahs"],
-                )
-                for r in recs
-                if CODE.fullmatch(r["code"])
-            }
-            out = {
-                "recordings": list(self.records.values()),
-                "chapters": [
-                    {
-                        "n": s["number"],
-                        "name": s["code"].replace("-", " ").title(),
-                        "arabic": s["name"],
-                    }
-                    for s in chapters["data"]
-                ],
-            }
+            try:
+                out = await self._fetch_catalog()
+            except (aiohttp.ClientError, TimeoutError, ValueError, KeyError, TypeError):
+                if not self.cache:
+                    raise
+                self.stale = True
+                self.cache = (time.monotonic() + 120, self.cache[1])
+                return self.cache[1]
+            self.stale = False
+            self.records = {r["code"]: r for r in out["recordings"]}
             self.cache = (time.monotonic() + 3600, out)
+            if self.cache_store:
+                self.cache_store.async_delay_save(
+                    lambda: {"time": time.time(), "catalog": out}, 2
+                )
             return out
+
+    async def restore(self, store):
+        self.cache_store = store
+        saved = await store.async_load()
+        if not saved or not saved.get("catalog"):
+            return
+        out = saved["catalog"]
+        self.records = {r["code"]: r for r in out["recordings"]}
+        age = max(0, time.time() - saved["time"])
+        self.cache = (time.monotonic() + 3600 - age, out)
+
+    async def _fetch_catalog(self):
+        people, recs, chapters = await asyncio.gather(
+            self.pages("reciters"),
+            self.pages("recitations"),
+            self.get("/v4/surahs"),
+        )
+        names = {p["code"]: p.get("name_latin") or p["name"] for p in people}
+        records = {
+            r["code"]: dict(
+                code=r["code"],
+                name=names.get(r["reciter"]["code"]) or r["reciter"]["name"],
+                arabic=r["reciter"]["name"],
+                style=r.get("style") or "",
+                reading=", ".join(w["code"].replace("_", " ") for w in r["riwayahs"]),
+                numbers=r["coverage"]["surahs"],
+            )
+            for r in recs
+            if CODE.fullmatch(r["code"])
+        }
+        out = {
+            "recordings": list(records.values()),
+            "chapters": [
+                {
+                    "n": s["number"],
+                    "name": s["code"].replace("-", " ").title(),
+                    "arabic": s["name"],
+                }
+                for s in chapters["data"]
+            ],
+        }
+        if not records or len(out["chapters"]) != 114:
+            raise ValueError("Incomplete MP3Quran catalogue")
+        return out
 
     async def audio(self, code, n):
         filename(code, n)
@@ -120,14 +151,36 @@ class Library:
         safe_url(audio["url"])
         return audio
 
+    def local(self, code, n):
+        if not self.folder or self.folder.is_symlink():
+            return False
+        path = self.folder / filename(code, n)
+        return not path.is_symlink() and path.is_file() and path.stat().st_size > 0
+
+    def inventory(self):
+        if not self.folder or self.folder.is_symlink() or not self.folder.is_dir():
+            return {}
+        codes = {code.replace("/", "-"): code for code in self.records}
+        found = {}
+        for path in self.folder.glob("*.mp3"):
+            prefix, _, number = path.stem.rpartition("-")
+            code = codes.get(prefix)
+            if code and re.fullmatch(r"[0-9]{3}", number):
+                n = int(number)
+                if n in self.records[code]["numbers"] and self.local(code, n):
+                    found.setdefault(code, []).append(n)
+        return {code: sorted(nums) for code, nums in found.items()}
+
     def saved(self, code):
-        if not self.folder or not self.folder.is_dir():
+        if not self.folder or not code:
             return []
-        return [n for n in range(1, 115) if (self.folder / filename(code, n)).is_file()]
+        return [n for n in range(1, 115) if self.local(code, n)]
 
     def save(self, code, n, audio):
         dest = self.folder / filename(code, n)
-        if dest.exists():
+        if dest.is_symlink():
+            raise ValueError("Invalid destination")
+        if self.local(code, n):
             return
         self.folder.mkdir(parents=True, exist_ok=True)
         if self.folder.is_symlink():

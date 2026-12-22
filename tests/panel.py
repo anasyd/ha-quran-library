@@ -13,16 +13,25 @@ with sync_playwright() as p:
           const panel = document.createElement('quran-library-panel');
           document.body.style.margin='0';
           document.body.appendChild(panel);
-          window.calls=[];
+          window.calls=[]; const profile={favourites:[],history:[]};
           panel.hass={states:{'media_player.test':{entity_id:'media_player.test',attributes:{supported_features:512,friendly_name:'Living room'}}},
             callService:(...a)=>calls.push(a),callWS:async ({action,code,number})=>{
+            if(action==='profile')return profile;
+            if(action==='favourite'){profile.favourites.push(code);return profile}
+            if(action==='played'){profile.history.push({code,n:number,at:100});return profile}
+            if(action==='clear'){profile.history=[];return profile}
             if(action==='catalog')return {downloads:true,recordings:[{code:'sample/r1',name:'Example Reader',arabic:'قارئ',reading:'Hafs',numbers:[1,2]},{code:'other/r1',name:'Other',arabic:'آخر',numbers:[1]}],chapters:[{n:1,name:'Fatihah',arabic:'الفاتحة'},{n:2,name:'Baqarah',arabic:'البقرة'}]};
             if(action==='audio')return {url:'https://cdn.mp3quran.net/sample.mp3'};
+            if(action==='inventory')return {};
             if(action==='status')return {job:{},saved:[]};
             calls.push([action,code,number]);
           }};
         }""")
         page.locator("#find").fill("قارئ")
+        page.locator(".heart").click()
+        page.locator("#favs").click()
+        assert page.locator(".reader").count() == 1
+        page.locator(".reader").click()
         page.locator("#query").fill("Baqarah")
         assert page.locator(".row").count() == 1
         page.locator("#out").select_option("media_player.test")
@@ -33,8 +42,15 @@ with sync_playwright() as p:
         assert page.locator("quran-library-panel").evaluate(
             "e=>e.scrollWidth<=e.clientWidth"
         )
-        page.locator("#query").fill("")
+        page.locator("#history").click()
+        assert "Baqarah" in page.locator("#rows").inner_text()
+        page.once("dialog", lambda d: d.accept())
+        page.locator("#clear").click()
+        assert page.locator(".row").count() == 0
+        page.locator("#home").click()
         page.locator("#find").fill("Other")
+        assert page.locator(".reader").count() == 1
+        page.locator(".reader").click()
         assert page.locator(".row").count() == 1
         print(width, "passed")
     browser.close()
