@@ -28,6 +28,7 @@ with sync_playwright() as p:
   window.h={user:{id:'test',is_admin:true},states:{'media_player.test':{entity_id:'media_player.test',state:'playing',attributes:{supported_features:514,friendly_name:'Test',media_content_id:'builtin://track/http://ha/media/local/Quran/A-r1-001.mp3?authSig=notstored',media_position:55,media_duration:340}}},callService:async(...args)=>calls.push(args),callWS:async({action})=>{
    if(action==='catalog')return {downloads:true,chapters:[{n:1,name:'One',arabic:'a'},{n:2,name:'Two',arabic:'b'}],recordings:Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ').map(c=>({code:c+'/r1',name:c,arabic:'x',numbers:[1,2]}))}
    if(action==='inventory'){scans++;return {'A/r1':[1]}}
+   if(action==='audio' && window.holdAudio)await new Promise(resolve=>{window.releaseAudio=resolve});
    if(action==='audio')return {url:'/media/local/Quran/A-r1-001.mp3?authSig=TEST',local:true,media_id:'media-source://media_source/local/Quran/A-r1-001.mp3'}
    if(action==='status')return {saved:[1],job:{}}
    return {history:[],favourites:[]}
@@ -53,8 +54,30 @@ with sync_playwright() as p:
     loc("dialog .active").click()
     loc(".row .accent").first.click()
     assert loc(".current .accent ha-icon").get_attribute("icon") == "mdi:pause"
+    # Same surah, distinct queue ownership. The single-item downloads and
+    # playlist must not silently toggle the reciter or each other.
+    for tab, source in [("#downloads", "downloads"), ("#lists", "playlist")]:
+        loc(tab).click()
+        loc(".row .accent").first.click()
+        assert page.evaluate("player.source") == source
+        assert page.evaluate("player.phase") == "Playing"
+        assert loc("#next").is_disabled()
+    assert page.evaluate("player.source_name") == "Daily"
+    loc("#home").click()
+    loc(".reader").first.click()
+    loc(".row .accent").first.click()
+    assert page.evaluate("player.source") == "reciter"
     loc("#next").click()
     assert "Two" in loc("#now").inner_text()
+    page.evaluate("window.holdAudio = true")
+    loc(".row .accent").first.click()
+    assert loc(".current .accent").get_attribute("data-track") == "A/r1:1"
+    busy = loc('[data-track][aria-busy="true"]')
+    assert busy.count() == 1
+    assert busy.evaluate("b => getComputedStyle(b, '::after').animationName") == "spin"
+    page.evaluate("window.holdAudio=false; window.releaseAudio()")
+    assert busy.count() == 0
+    loc("#next").click()
     loc("#prev").click()
     loc("#fwd").click()
     assert page.evaluate("player.pos") == 15

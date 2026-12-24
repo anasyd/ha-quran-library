@@ -149,13 +149,26 @@ class Library:
             raise ValueError("Unexpected chapter")
         audio = row["files"]["original"]
         safe_url(audio["url"])
-        return audio
+        return {**audio, "duration_ms": row.get("duration_ms")}
 
     def local(self, code, n):
         if not self.folder or self.folder.is_symlink():
             return False
         path = self.folder / filename(code, n)
         return not path.is_symlink() and path.is_file() and path.stat().st_size > 0
+
+    def duration(self, code, n):
+        """Read a local MP3 header in the executor when the decoder is available."""
+        try:
+            from mutagen.mp3 import MP3, error
+        except ImportError:
+            return 0
+        try:
+            if self.local(code, n):
+                return MP3(self.folder / filename(code, n)).info.length
+        except (error, OSError, ValueError):
+            pass
+        return 0
 
     def inventory(self):
         if not self.folder or self.folder.is_symlink() or not self.folder.is_dir():

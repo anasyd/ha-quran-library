@@ -1,0 +1,33 @@
+language: en
+intents:
+  QuranLibraryPlay:
+    data:
+      - sentences:
+          - "play (surah|sura) {chapter}"
+          - "play (surah|sura) {chapter} by {reciter}"
+          - "play (surah|sura) {chapter} (in|on) {target}"
+          - "play (surah|sura) {chapter} by {reciter} (in|on) {target}"
+  QuranLibraryTransport:
+    data:
+      - sentences:
+          - "{quran_action} Quran [playback]"
+          - "{quran_action} Quran [playback] (in|on) {target}"
+lists:
+  chapter:
+    wildcard: true
+  reciter:
+    wildcard: true
+  target:
+    wildcard: true
+  quran_action:
+    values:
+      - pause
+      - resume
+      - stop
+      - in: "continue"
+        out: resume
+      - in: "skip"
+        out: next
+      - in: "next"
+        out: next
+      - previous

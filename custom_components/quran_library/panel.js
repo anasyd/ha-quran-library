@@ -35,6 +35,15 @@ const player = (window.__quran030 ??= {
   pos: 0,
   len: 0,
 });
+const trackRefs = (items) => items.map(({ code, n }) => ({ code, n }));
+// The chosen list owns navigation, even when its audio also exists locally.
+const queueOrigin = ({ source, source_name }) => source === "playlist"
+  ? { source, source_name }
+  : ["reciter", "downloads"].includes(source) ? { source } : {};
+const playbackPhases = {
+  playing: "Playing", paused: "Paused", stopped: "Resume",
+  finished: "Finished", interrupted: "Interrupted", error: "Playback failed",
+};
 const notify = () => window.dispatchEvent(new Event("quran-player-change"));
 const label = (h, x) => {
   const platform = h.entities?.[x.entity_id]?.platform;
@@ -75,10 +84,22 @@ function bindUser(h) {
     out: saved.out || "",
     track: saved.track,
     queue: saved.queue || [],
+    source: saved.source || "queue",
+    source_name: saved.source_name,
     index: saved.index || 0,
     pos: saved.pos || 0,
     len: saved.len || 0,
     lists: read("lists", []),
+    server: null,
+    serverProbe: null,
+    serverUnavailable: false,
+    serverBusy: false,
+    requestedQueue: null,
+    importingLists: false,
+    serverError: "",
+    serverSeen: 0,
+    browserSelected: false,
+    preferredOutputs: null,
     preference: read("output", null),
     upcoming: saved.upcoming,
     sourceId: identity(saved.sourceId),
@@ -97,6 +118,7 @@ function persist() {
   const { out, track, queue, index, pos, len, sourceId } = player;
   if (track)
     store("resume", {
+      ...queueOrigin(player),
       out,
       track,
       queue,
@@ -127,6 +149,7 @@ function markSeek(pos) {
 function progress() {
   const p = player;
   if (p.out) {
+    if (p.server) return;
     const x = p.owner?.h?.states[p.out],
       a = x?.attributes;
     if (!a) return;
@@ -270,6 +293,10 @@ class QuranPanel extends HTMLElement {
  *{box-sizing:border-box}button,input,select{font:inherit;color:inherit;background:none;border:none;min-width:0}button,select{cursor:pointer}button{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:40px;padding:0 12px;border-radius:8px;font-size:14px;font-weight:550}
  button:hover{background:var(--wash)}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #0aa6de;outline-offset:1px}button:disabled{opacity:.55;cursor:default}
  ha-icon{--mdc-icon-size:20px;flex:none}
+ @keyframes spin{to{transform:rotate(1turn)}}
+ button[aria-busy=true] ha-icon{display:none}
+ button[aria-busy=true]::after{content:"";width:16px;height:16px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin .8s linear infinite}
+ @media(prefers-reduced-motion:reduce){button[aria-busy=true]::after{animation:none}}
  header,footer,.bar,nav,.row,.item,.section,.search{display:flex;align-items:center;gap:10px}
  header,footer{background:var(--paper);padding:10px 3%;border-bottom:1px solid var(--line);flex-wrap:wrap}
  .brand{font-size:19px;font-weight:720;letter-spacing:-.6px;display:flex;align-items:center;gap:8px}.brand ha-icon{color:#10a6da;--mdc-icon-size:29px}
@@ -303,7 +330,7 @@ class QuranPanel extends HTMLElement {
  aside{height:min(52dvh,440px);gap:0;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
  aside button,aside button:hover{background:transparent;min-height:0;padding:0;flex:1;font-size:clamp(9px,1.6dvh,12px);line-height:1}
  aside button.mark{color:var(--mint);transform:scale(1.25)}
- .row.current{background:color-mix(in srgb,var(--mint) 13%,transparent);box-shadow:inset 3px 0 var(--mint);border-radius:10px;padding-inline:8px}.row.current strong{color:var(--mint)}
+ .row.current{background:color-mix(in srgb,var(--mint) 13%,transparent);border-radius:10px;padding-inline:8px;margin-inline:-8px}.row.current strong{color:var(--mint)}
  .row .plus{padding:0 4px;color:var(--sub)}
  #transport{display:flex;align-items:center;gap:2px}
  #transport button{padding:0;width:36px;color:var(--mint)}
@@ -312,7 +339,16 @@ class QuranPanel extends HTMLElement {
  #seek{min-width:0;flex:1}
  #job,#msg,#reload{position:relative;z-index:5;background:var(--paper);order:-1}
  dialog{border:1px solid var(--line);background:var(--paper);color:var(--ink);border-radius:18px;width:min(390px,92%);padding:20px}
- dialog::backdrop{background:#0008}dialog input{background:var(--wash);padding:0 12px;margin:12px 0}
+ dialog::backdrop{background:#0009;backdrop-filter:blur(4px)}
+ dialog h3{margin:0 0 16px;font-size:19px}
+ dialog .speaker-choice{display:flex;align-items:center;gap:14px;padding:14px;border-radius:12px;margin:6px 0;cursor:pointer;background:var(--wash)}
+ dialog .speaker-choice:has(:checked){background:color-mix(in srgb,var(--mint) 14%,transparent)}
+ dialog .speaker-choice input[type=checkbox]{width:19px;height:19px;margin:0;padding:0;flex:none;accent-color:var(--mint);cursor:pointer}
+ .speaker-choice strong,.speaker-choice small{display:block;line-height:1.55}
+ dialog .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
+ dialog .actions button:last-child{background:var(--mint);color:var(--paper);padding:0 22px}
+ #phase{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+ dialog input{background:var(--wash);padding:0 12px;margin:12px 0}
  summary{cursor:pointer;padding:14px 8px;font-weight:600;border-bottom:1px solid var(--line)}
  #job{font-variant-numeric:tabular-nums}
  #job{color:var(--mint)}
@@ -321,11 +357,11 @@ class QuranPanel extends HTMLElement {
  @media(max-width:720px){#transport{width:100%;order:3;justify-content:space-evenly}#timeline{order:4}#out{max-width:43%}nav button{font-size:12px;padding:0 5px}nav ha-icon{--mdc-icon-size:17px} nav button{flex-direction:column;gap:2px;padding:0 2px;font-size:11px}.row .arabic{font-size:17px}.row strong{overflow-wrap:anywhere}}
  :host(.compact){height:auto;background:transparent}
  .compact-only{display:none}
- :host(.compact) :is(header,main,#job,#reload,#out,footer>ha-icon){display:none}
+ :host(.compact) :is(header,main,#job,#reload,#out,#outputs,#settings,footer>ha-icon){display:none}
  :host(.compact) footer{position:static;width:100%;padding:14px;box-shadow:none;gap:6px}
  :host(.compact) .compact-only{display:flex;color:var(--mint)}
  :host(.compact) #transport{width:auto;order:0}
- :host(.compact) #transport button:not(#toggle){display:none}
+ :host(.compact) #transport :is(#rew,#fwd,#halt){display:none}
  :host(.compact) #timeline{order:4}
  </style>
  <header><div class="brand"><ha-icon icon="mdi:book-open-page-variant"></ha-icon>Quran Library</div>
@@ -341,6 +377,7 @@ class QuranPanel extends HTMLElement {
  <footer><ha-icon icon="mdi:book-music-outline"></ha-icon><div class="grow" role="status"><div id="now">Choose a surah</div><small id="phase"></small></div>
  <button class="compact-only" id="library" aria-label="Open Quran Library"><ha-icon icon="mdi:book-open-page-variant"></ha-icon></button><div id="transport" hidden><button id="prev" aria-label="Previous surah"><ha-icon icon="mdi:skip-previous"></ha-icon></button><button id="rew" aria-label="Back 15 seconds"><ha-icon icon="mdi:rewind-15"></ha-icon></button><button id="toggle" hidden><ha-icon></ha-icon></button><button id="fwd" aria-label="Forward 15 seconds"><ha-icon icon="mdi:fast-forward-15"></ha-icon></button><button id="next" aria-label="Next surah"><ha-icon icon="mdi:skip-next"></ha-icon></button><button id="halt" hidden aria-label="Stop playback"><ha-icon icon="mdi:stop"></ha-icon></button>
  </div><select id="out" aria-label="Play on"><option value="">This browser</option></select>
+ <button id="outputs" hidden aria-label="Choose speakers">Speakers</button><button id="settings" hidden aria-label="Playback settings"><ha-icon icon="mdi:cog-outline"></ha-icon></button>
  <div id="timeline" hidden><small id="elapsed"></small><input id="seek" aria-label="Playback position" type="range" min="0"><small id="length"></small></div></footer>`;
     this.$ = (s) => this.shadowRoot.querySelector(s);
     const $ = this.$;
@@ -360,7 +397,7 @@ class QuranPanel extends HTMLElement {
         });
       };
     $("#library").onclick = () => {
-      const t = player.track;
+      const t = this.serverTrack() || player.track;
       history.pushState(
         null,
         "",
@@ -370,6 +407,8 @@ class QuranPanel extends HTMLElement {
       window.dispatchEvent(new Event("location-changed"));
     };
     $("#out").onchange = () => this.transfer($("#out").value);
+    $("#outputs").onclick = () => this.chooseOutputs();
+    $("#settings").onclick = () => this.playbackSettings();
     const rail = $("aside");
     const scrub = (e) => {
       const letters = Array.from(rail.children);
@@ -432,6 +471,7 @@ class QuranPanel extends HTMLElement {
     bindUser(hass);
     player.owner = this;
     progress();
+    if (this.isConnected && !player.server) this.pollPlayback();
     if (!player.title || player.phase === "Resume") {
       player.out = this.route(
         player.preference ?? (player.title ? player.out || null : null),
@@ -439,7 +479,7 @@ class QuranPanel extends HTMLElement {
     }
     if (this.compact) {
       this.feedback();
-      if (!this.started && !player.title) this.start();
+      if (!this.started && (!player.title || player.server)) this.start();
       return;
     }
     this.feedback();
@@ -466,6 +506,7 @@ class QuranPanel extends HTMLElement {
         ...players.map((x) => new Option(label(hass, x), x.entity_id)),
       );
       if (players.some((x) => x.entity_id === old)) out.value = old;
+      this.feedback();
     }
     if (!this.started) this.start();
   }
@@ -491,10 +532,19 @@ class QuranPanel extends HTMLElement {
     });
   }
   connectedCallback() {
-    this.route = () => this.openCurrent();
-    window.addEventListener("location-changed", this.route);
+    this.onLocation = () => this.openCurrent();
+    window.addEventListener("location-changed", this.onLocation);
     this.openCurrent();
-    this.onPlayer = () => this.feedback();
+    this.onPlayer = () => {
+      this.feedback();
+      if (this.compact && player.server && !this.started) this.start();
+      const playlists = player.server?.playlists;
+      const signature = playlists && JSON.stringify(playlists);
+      if (signature !== this.playlistSignature && this.tab === "lists" && this.data) {
+        this.playlistSignature = signature;
+        this.collection();
+      }
+    };
     window.addEventListener("quran-player-change", this.onPlayer);
     this.measure = () => {
       if (this.compact) return;
@@ -508,24 +558,266 @@ class QuranPanel extends HTMLElement {
     };
     this.tick = setInterval(() => {
       if (player.out && player.title) this.feedback();
+      this.pollPlayback();
     }, 1000);
     this.observer = new ResizeObserver(this.measure);
     this.observer.observe(this);
     this.observer.observe(this.$("footer"));
     this.feedback();
+    if (this.h) this.pollPlayback();
     if (this.h && !this.data && !this.loading) this.start();
     if (this.rec) this.run(() => this.status());
   }
   disconnectedCallback() {
-    window.removeEventListener("location-changed", this.route);
+    window.removeEventListener("location-changed", this.onLocation);
     clearTimeout(this.timer);
     clearInterval(this.tick);
     this.observer?.disconnect();
     window.removeEventListener("quran-player-change", this.onPlayer);
   }
+  pollPlayback() {
+    const p = player;
+    if (!this.h?.callWS || p.serverUnavailable) return;
+    if (p.serverProbe) return p.serverProbe;
+    if (p.serverBusy || Date.now() - (p.serverSeen || 0) < 850) return;
+    p.serverSeen = Date.now();
+    const user = p.user;
+    const task = this.h.callWS({ type: "quran_library/player", action: "state" })
+      .then((state) => {
+        if (p.user !== user || p.serverBusy) return;
+        if (!Number.isInteger(state?.revision) || !Array.isArray(state?.items)) {
+          if (!p.server) p.serverUnavailable = true;
+          return;
+        }
+        this.applyPlayback(state, false);
+        this.importPlaylists();
+      })
+      .catch((error) => {
+        if (p.user !== user) return;
+        if (!p.server && error?.code === "unknown_command") {
+          p.serverUnavailable = true;
+        } else {
+          p.serverError = error?.message || "Could not read playback state";
+          notify();
+        }
+      })
+      .finally(() => {
+        if (p.serverProbe === task) p.serverProbe = null;
+      });
+    p.serverProbe = task;
+    return task;
+  }
+  applyPlayback(state, clearError = true) {
+    const p = player;
+    if (state.revision < (p.server?.revision ?? -1)) return;
+    p.server = state;
+    if (clearError) p.serverError = "";
+    if (state.outputs.length && ["playing", "paused"].includes(state.status)) {
+      if (!p.out && p.audio.getAttribute("src")) {
+        p.audio.removeAttribute("src");
+        p.audio.pause();
+        p.audio.load();
+        ++p.seq;
+      }
+      p.browserSelected = false;
+      p.preferredOutputs = null;
+    }
+    notify();
+  }
+  serverActive() {
+    return !player.browserSelected && !!player.server?.items.length;
+  }
+  serverTrack() {
+    if (!this.serverActive()) return null;
+    const item = player.server.items[player.server.index];
+    if (!item) return null;
+    return (this.data && this.track(item.code, item.n)) || { ...item, title: "Surah " + item.n };
+  }
+  async importPlaylists() {
+    const p = player;
+    if (p.importingLists || p.serverBusy || read("serverListsImported", false)) return;
+    const legacy = read("lists", []);
+    if (!Array.isArray(legacy) || !legacy.length) return;
+    const user = p.user;
+    p.importingLists = true;
+    try {
+      for (const list of legacy) {
+        if (p.user !== user) return;
+        const name = list.name?.trim().slice(0, 70);
+        if (!name || !Array.isArray(list.items) || !list.items.length || list.items.length > 500) continue;
+        const items = trackRefs(list.items);
+        const names = p.server.playlists;
+        let target = name;
+        for (let i = 1; Object.hasOwn(names, target) && JSON.stringify(names[target]) !== JSON.stringify(items); i++) {
+          const suffix = i === 1 ? " (imported)" : " (imported " + i + ")";
+          target = name.slice(0, 70 - suffix.length) + suffix;
+        }
+        if (!Object.hasOwn(names, target) && !await this.playback("playlist_save", { name: target, items })) return;
+      }
+      store("serverListsImported", true);
+    } finally {
+      if (p.user === user) p.importingLists = false;
+    }
+  }
+  async playback(action, fields = {}) {
+    const p = player;
+    if (!p.server || p.serverBusy) return null;
+    const user = p.user;
+    // Keep the confirmed session intact until the server accepts the request.
+    // Highlight the destination during the wait, including duplicate playlist rows.
+    if (action === "start") p.requestedQueue = fields;
+    if (action === "next" || action === "previous") {
+      const { items, outputs, source, source_name, mode } = p.server;
+      let index = p.server.index + (action === "next" ? 1 : -1);
+      if (mode === "repeat_all") index = (index + items.length) % items.length;
+      if (items[index]) p.requestedQueue = { items, index, outputs, source, source_name };
+    }
+    p.serverBusy = true;
+    p.serverError = "";
+    notify();
+    try {
+      const result = await this.h.callWS({
+        type: "quran_library/player", action, revision: p.server.revision, ...fields,
+      });
+      if (p.user !== user) return null;
+      this.applyPlayback(result);
+      return result;
+    } catch (error) {
+      if (p.user !== user) return null;
+      p.serverError = error?.message || "Could not update playback";
+      p.serverSeen = 0;
+      return null;
+    } finally {
+      if (p.user === user) {
+        p.requestedQueue = null;
+        p.serverBusy = false;
+        notify();
+        if (p.serverError) this.pollPlayback();
+      }
+    }
+  }
+  outputDialog(title) {
+    const dialog = el("dialog");
+    dialog.append(el("h3", title));
+    dialog.onclose = () => dialog.remove();
+    this.shadowRoot.append(dialog);
+    return dialog;
+  }
+  chooseOutputs() {
+    const dialog = this.outputDialog("Play on speakers");
+    const active = player.preferredOutputs || (this.serverActive() ? player.server.outputs : [this.$("#out").value]);
+    const choices = Array.from(this.$("#out").options).filter((option) => option.value);
+    for (const id of active.filter((id) => id && !choices.some((option) => option.value === id))) {
+      choices.push(new Option(id + " (unavailable)", id));
+    }
+    const inputs = choices.map((option) => {
+      const checkbox = el("input");
+      checkbox.type = "checkbox";
+      checkbox.value = option.value;
+      checkbox.checked = active.includes(option.value);
+      const line = el("label", null, "speaker-choice");
+      const features = this.h.states[option.value]?.attributes.supported_features;
+      const seek = features != null && !(features & 2) ? " · Seek unavailable" : "";
+      const text = el("span");
+      const [name, ...details] = option.text.split(" · ");
+      text.append(el("strong", name), el("small", details.join(" · ") + seek));
+      line.append(checkbox, text);
+      dialog.append(line);
+      return checkbox;
+    });
+    if (!inputs.length) dialog.append(el("p", "No speakers available."));
+    const error = el("p");
+    error.setAttribute("role", "status");
+    const actions = el("div", null, "actions");
+    dialog.append(error, actions);
+    actions.append(button("Cancel", () => dialog.close()), button("Apply", async () => {
+      const outputs = inputs.filter((input) => input.checked).map((input) => input.value);
+      if (!outputs.length || outputs.length > 12 ||
+        outputs.some((id, i) => outputs.slice(i + 1).some((other) => this.paired(id, other)))) {
+        error.textContent = "Select 1 to 12 speakers, using one endpoint per speaker.";
+        return;
+      }
+      await this.selectOutputs(outputs);
+      if (player.serverError) { error.textContent = player.serverError; return; }
+      dialog.close();
+    }));
+    dialog.showModal();
+  }
+  playbackSettings() {
+    const dialog = this.outputDialog("Playback settings");
+    const mode = el("select");
+    mode.setAttribute("aria-label", "Playback mode");
+    mode.append(...Object.entries({
+      continuous: "Continuous", once: "One surah", repeat_one: "Repeat surah",
+      repeat_all: "Repeat queue", shuffle: "Shuffle",
+    }).map(([id, name]) => new Option(name, id)));
+    const state = player.server;
+    mode.value = state.mode;
+    dialog.append(mode);
+    const number = (name, value, max) => {
+      const input = el("input");
+      input.type = "number";
+      input.min = 0;
+      input.max = max;
+      input.value = value;
+      const line = el("label", null, "row");
+      line.append(el("span", name), input);
+      dialog.append(line);
+      return input;
+    };
+    const repeats = number("Additional repeats (0 clears)", state.repeat_count || 0, 500);
+    const after = number("Stop after surahs (0 to clear)", state.stop_after || 0, 500);
+    const sleep = number("Sleep timer in minutes (0 to clear)", "", 1440);
+    if (state.sleep_until > Date.now() / 1000) {
+      dialog.append(el("p", "Sleep timer ends at " + new Date(state.sleep_until * 1000).toLocaleTimeString()));
+    }
+    dialog.append(button("Save settings", async () => {
+      if (![repeats, after, sleep].every((input) => input.checkValidity())) return;
+      if (await this.playback("configure", {
+        mode: mode.value, repeat_count: Number(repeats.value), stop_after: Number(after.value),
+        ...(sleep.value === "" ? {} : { sleep_minutes: Number(sleep.value) }),
+      })) dialog.close();
+    }), button("Cancel", () => dialog.close()));
+    dialog.showModal();
+  }
+  startSpeakers(queue, index, position, outputs, origin = player) {
+    const { mode, repeat_count, stop_after } = player.server;
+    return this.playback("start", {
+      items: trackRefs(queue), index, position, outputs, mode, ...queueOrigin(origin),
+      repeat_count: repeat_count || 0, stop_after: stop_after || 0,
+    });
+  }
+  async selectOutputs(outputs) {
+    const p = player;
+    if (this.serverActive()) {
+      const state = p.server;
+      if (JSON.stringify(outputs) === JSON.stringify(state.outputs)) return;
+      if (!outputs.length) {
+        const track = this.serverTrack();
+        const queue = state.items.map((item) => this.track(item.code, item.n));
+        const paused = state.status !== "playing";
+        if (!track || !await this.playback("stop")) return;
+        p.browserSelected = true;
+        p.preferredOutputs = [];
+        return this.begin(track, queue, state.index, "", state.position, paused, false, state);
+      }
+      if (!await this.playback("transfer", { outputs })) return;
+    } else if (outputs.length && p.track && ["Playing", "Buffering", "Paused"].includes(p.phase)) {
+      const paused = p.phase === "Paused";
+      const result = await this.startSpeakers(p.queue, p.index, p.pos, outputs);
+      if (!result || result.status === "error") return;
+      if (paused) await this.playback("pause");
+      p.browserSelected = false;
+    } else {
+      p.browserSelected = !outputs.length;
+    }
+    p.preferredOutputs = outputs;
+    notify();
+  }
   req(action, code = this.rec?.code, number = 0) {
     return this.h.callWS({
       type: "quran_library/request",
+      ...(action === "audio" && player.source === "downloads" ? { local_only: true } : {}),
       action,
       code: code || "",
       number,
@@ -575,21 +867,15 @@ class QuranPanel extends HTMLElement {
         const last = this.profile.history[0],
           track = this.track(last.code, last.n);
         if (track && !player.title) {
+          const queue = this.reciterQueue(track.code);
           Object.assign(player, {
-            track,
-            title: track.title,
-            phase: "Resume",
-            queue: this.data.recordings
-              .find((r) => r.code === track.code)
-              .numbers.map((n) => this.track(track.code, n))
-              .filter(Boolean),
-            index: this.data.recordings
-              .find((r) => r.code === track.code)
-              .numbers.indexOf(track.n),
+            track, title: track.title, phase: "Resume", source: "reciter",
+            queue, index: queue.findIndex((item) => item.n === track.n),
           });
           notify();
         }
       }
+      this.feedback();
       if (this.compact) return;
       this.list();
       this.openCurrent();
@@ -849,26 +1135,37 @@ class QuranPanel extends HTMLElement {
       s = this.data.chapters.find((x) => x.n === n);
     if (r && s) return { code, n, title: s.name + " · " + r.name };
   }
-  playButton(t, queue, index) {
+  reciterQueue(code) {
+    const r = this.data.recordings.find((x) => x.code === code);
+    return [...r.numbers].sort((a, b) => a - b).map((n) => this.track(code, n)).filter(Boolean);
+  }
+  playButton(t, queue, index, origin = { source: "reciter" }) {
+    // A track can appear in multiple lists and multiple times in one playlist.
+    const matchesQueue = () => {
+      if (!queue) {
+        queue = this.reciterQueue(t.code);
+        index = queue.findIndex((x) => x.n === t.n);
+      }
+      const state = player.requestedQueue || (this.serverActive() ? player.server : player);
+      const items = state.items || state.queue;
+      return (state.source || "reciter") === origin.source &&
+        (origin.source !== "playlist" || state.source_name === origin.source_name) &&
+        index === state.index && items.length === queue.length &&
+        items.every(({ code, n }, i) => code === queue[i].code && n === queue[i].n);
+    };
     const b = button(
       "Play " + t.title,
       () => {
-        if (player.track?.code === t.code && player.track.n === t.n) {
-          if (queue) Object.assign(player, { queue, index });
-          this.toggle();
-          return;
+        if (matchesQueue() && (!this.serverActive() || ["playing", "paused", "stopped"].includes(player.server.status))) {
+          return this.toggle();
         }
-        if (!queue) {
-          const r = this.data.recordings.find((x) => x.code === t.code);
-          queue = r.numbers.map((n) => this.track(r.code, n)).filter(Boolean);
-          index = queue.findIndex((x) => x.n === t.n);
-        }
-        this.begin(t, queue, index, this.$("#out").value);
+        this.begin(t, queue, index, this.$("#out").value, 0, false, false, origin);
       },
       "accent",
       "play",
     );
     b.dataset.track = t.code + ":" + t.n;
+    b.matchesQueue = matchesQueue;
     return b;
   }
   plus(t) {
@@ -877,14 +1174,20 @@ class QuranPanel extends HTMLElement {
       () => {
         const d = el("dialog");
         d.append(el("h3", "Add to playlist"), el("p", t.title));
-        const add = (list) => {
-          if (!list.items.some((i) => i.code === t.code && i.n === t.n))
-            list.items.push(t);
-          store("lists", player.lists);
+        const add = async (list) => {
+          const items = list.items.some((i) => i.code === t.code && i.n === t.n)
+            ? list.items : [...list.items, t];
+          if (player.server) {
+            if (!await this.playback("playlist_save", { name: list.name, items: trackRefs(items) })) return;
+          } else {
+            list.items = items;
+            if (!player.lists.includes(list)) player.lists.push(list);
+            store("lists", player.lists);
+          }
           d.close();
           this.$("#job").textContent = "Saved to " + list.name;
         };
-        for (const list of player.lists)
+        for (const list of this.playlists())
           d.append(button(list.name, () => add(list)));
         const name = el("input");
         name.placeholder = "New playlist";
@@ -895,9 +1198,8 @@ class QuranPanel extends HTMLElement {
             "Create and add",
             () => {
               if (!name.value.trim()) return;
-              const list = { name: name.value.trim(), items: [] };
-              player.lists.push(list);
-              add(list);
+              const title = name.value.trim();
+              add(this.playlists().find((list) => list.name === title) || { name: title, items: [] });
             },
             "active",
           ),
@@ -932,12 +1234,52 @@ class QuranPanel extends HTMLElement {
     p.inventoryTask = task;
     return task;
   }
+  playlists() {
+    if (!player.server) return player.lists;
+    return Object.entries(player.server.playlists).map(([name, items]) => ({
+      name,
+      items: items.map(({ code, n }) => this.track(code, n) || { code, n, title: "Surah " + n }),
+    }));
+  }
+  playlistControls(list) {
+    const row = el("div", null, "row");
+    row.append(button("Rename playlist", () => {
+      const dialog = this.outputDialog("Rename playlist");
+      const name = el("input");
+      name.value = list.name;
+      name.maxLength = 70;
+      name.setAttribute("aria-label", "Playlist name");
+      dialog.append(name, button("Rename", async () => {
+        const newName = name.value.trim();
+        if (!newName || newName === list.name) return;
+        if (await this.playback("playlist_rename", { name: list.name, new_name: newName })) {
+          this.selected = newName;
+          dialog.close();
+          this.collection();
+        }
+      }), button("Cancel", () => dialog.close()));
+      dialog.showModal();
+    }), button("Delete playlist", () => {
+      if (confirm("Delete " + list.name + "?"))
+        this.playback("playlist_delete", { name: list.name });
+    }));
+    return row;
+  }
+  editPlaylist(list, index, offset = 0) {
+    const items = [...list.items];
+    const [item] = items.splice(index, 1);
+    if (offset) items.splice(index + offset, 0, item);
+    this.selected = list.name;
+    return items.length
+      ? this.playback("playlist_save", { name: list.name, items: trackRefs(items) })
+      : this.playback("playlist_delete", { name: list.name });
+  }
   async collection(cachedOnly = false) {
     const $ = this.$,
       rows = $("#rows"),
       tools = $("#tools");
     const downloads = this.tab === "downloads";
-    let lists = player.lists;
+    let lists = this.playlists();
     if (downloads) {
       if (!player.inventory)
         $("#count").textContent = "Checking Home Assistant…";
@@ -963,7 +1305,7 @@ class QuranPanel extends HTMLElement {
           .filter((r) => saved[r.code]?.length)
           .map((r) => ({
             name: r.name + " · " + (r.reading || r.code),
-            items: saved[r.code]
+            items: [...saved[r.code]].sort((a, b) => a - b)
               .map((n) => this.track(r.code, n))
               .filter(Boolean),
           }));
@@ -976,7 +1318,7 @@ class QuranPanel extends HTMLElement {
     tools.replaceChildren();
     $("#count").textContent = downloads
       ? "Stored on Home Assistant"
-      : "Saved in this browser";
+      : player.server ? "Saved on Home Assistant" : "Saved in this browser";
     if (!lists.length)
       rows.append(
         el(
@@ -989,12 +1331,15 @@ class QuranPanel extends HTMLElement {
       );
     for (const list of lists) {
       const group = el("details");
-      group.open = lists.length === 1 || this.selected === list;
+      group.open = lists.length === 1 || this.selected === list || this.selected === list.name;
       group.append(el("summary", list.name + " · " + list.items.length));
+      if (!downloads && player.server) group.append(this.playlistControls(list));
       list.items.forEach((t, i) => {
         const row = el("div", null, "row");
         row.append(
-          this.playButton(t, list.items, i),
+          this.playButton(t, list.items, i, downloads
+            ? { source: "downloads" }
+            : { source: "playlist", source_name: list.name }),
           el("strong", t.title, "grow"),
           this.plus(t),
         );
@@ -1003,6 +1348,7 @@ class QuranPanel extends HTMLElement {
             button(
               "Remove from playlist",
               () => {
+                if (player.server) return this.editPlaylist(list, i);
                 list.items.splice(i, 1);
                 this.selected = list;
                 if (!list.items.length) lists.splice(lists.indexOf(list), 1);
@@ -1013,6 +1359,13 @@ class QuranPanel extends HTMLElement {
               "close",
             ),
           );
+        if (!downloads && player.server) {
+          const up = button("Move up", () => this.editPlaylist(list, i, -1), "", "chevron-up");
+          const down = button("Move down", () => this.editPlaylist(list, i, 1), "", "chevron-down");
+          up.disabled = i === 0;
+          down.disabled = i === list.items.length - 1;
+          row.append(up, down);
+        }
         group.append(row);
       });
       rows.append(group);
@@ -1068,6 +1421,7 @@ class QuranPanel extends HTMLElement {
     return "";
   }
   transfer(out) {
+    if (player.server) return this.selectOutputs(out ? [out] : []);
     progress();
     if (player.out === out) return;
     if (
@@ -1104,7 +1458,18 @@ class QuranPanel extends HTMLElement {
       true,
     );
   }
-  begin(track, queue, index, out, pos = 0, paused = false, manual = false) {
+  begin(track, queue, index, out, pos = 0, paused = false, manual = false, origin = player) {
+    const p = player;
+    if (out && !p.server && !p.serverUnavailable && this.h.callWS) {
+      return Promise.resolve(this.pollPlayback()).then(() => {
+        if (p.server || p.serverUnavailable) return this.begin(track, queue, index, out, pos, paused, manual, origin);
+      });
+    }
+    if (p.server && out) {
+      const outputs = p.preferredOutputs?.length ? p.preferredOutputs : [out];
+      return this.startSpeakers(queue, index, pos, outputs, origin);
+    }
+    if (p.server) p.browserSelected = true;
     if (
       out &&
       pos > 0 &&
@@ -1126,8 +1491,7 @@ class QuranPanel extends HTMLElement {
       }
       pos = 0;
     }
-    const p = player,
-      seq = ++p.seq,
+    const seq = ++p.seq,
       old = {
         out: p.out,
         phase: p.phase,
@@ -1136,6 +1500,8 @@ class QuranPanel extends HTMLElement {
         pos: p.pos,
         len: p.len,
         queue: p.queue,
+        source: p.source,
+        source_name: p.source_name,
         index: p.index,
         upcoming: p.upcoming,
         sourceId: p.sourceId,
@@ -1149,7 +1515,9 @@ class QuranPanel extends HTMLElement {
       title: track.title,
       track,
       out,
-      queue,
+      queue: [...queue],
+      source: origin.source || "queue",
+      source_name: origin.source_name,
       index,
       pos,
       len: pos ? p.len : 0,
@@ -1292,11 +1660,13 @@ class QuranPanel extends HTMLElement {
     }
   }
   move(delta) {
+    if (this.serverActive()) return this.playback(delta < 0 ? "previous" : "next");
     const i = player.index + delta,
       t = player.queue[i];
     if (t) this.begin(t, player.queue, i, player.out);
   }
   toggle() {
+    if (this.serverActive()) return this.playback(player.server.status === "playing" ? "pause" : "resume");
     const p = player;
     if (!p.track || p.phase === "Loading…") return;
     if (
@@ -1317,7 +1687,7 @@ class QuranPanel extends HTMLElement {
       return this.run(() =>
         p.phase === "Paused" ? p.audio.play() : p.audio.pause(),
       );
-    this.begin(p.track, p.queue, p.index, p.out, p.pos);
+    this.begin(p.track, p.queue, p.index, p.server ? this.$("#out").value : p.out, p.pos);
   }
   async sendSeek(pos) {
     const p = player,
@@ -1337,6 +1707,7 @@ class QuranPanel extends HTMLElement {
   }
   seek(seconds) {
     const pos = Math.max(0, Math.min(player.len || Infinity, seconds));
+    if (this.serverActive()) return this.playback("seek", { position: Math.max(0, Math.min(player.server.duration || Infinity, seconds)) });
     this.run(async () => {
       if (player.phase === "Resume" || player.phase === "Finished")
         player.phase = "Resume";
@@ -1352,9 +1723,22 @@ class QuranPanel extends HTMLElement {
     progress();
     const p = player,
       $ = this.$,
-      { out, title, phase, track, pos, len } = p,
+      request = p.requestedQueue,
+      server = request || (this.serverActive() ? p.server : null),
+      item = request?.items[request.index],
+      track = item ? (this.data && this.track(item.code, item.n)) || item
+        : server ? this.serverTrack() : p.track,
+      title = item ? track.title || "Surah " + item.n : server ? track?.title : p.title,
+      phase = request ? "Loading…" : server ? playbackPhases[server.status] : p.phase,
+      pos = server ? server.position || 0 : p.pos,
+      len = server ? server.duration || 0 : p.len,
+      out = (p.preferredOutputs || server?.outputs || [p.out])[0] || "",
       x = this.h.states[out];
-    if (out && phase === "Sent to speaker" && Date.now() - p.savedAt > 3000) {
+    $("#outputs").hidden = $("#settings").hidden = !p.server;
+    const outputCount = (p.preferredOutputs || server?.outputs)?.length || 0;
+    $("#outputs").textContent = outputCount > 1 ? "Speakers (" + outputCount + ")" : "Speakers";
+    $("#out").disabled = $("#outputs").disabled = $("#settings").disabled = p.serverBusy;
+    if (!server && out && phase === "Sent to speaker" && Date.now() - p.savedAt > 3000) {
       persist();
       p.savedAt = Date.now();
     }
@@ -1370,30 +1754,40 @@ class QuranPanel extends HTMLElement {
           }[x?.state] || phase
         : phase;
     const playing = ["Playing", "Buffering"].includes(state),
-      loading = phase === "Loading…";
+      spinning = phase === "Loading…" || state === "Buffering",
+      loading = phase === "Loading…" || p.serverBusy;
+    const external = server?.status === "interrupted" && x?.state === "playing";
     $("#now").textContent =
-      title || (this.compact ? "Quran Library" : "Choose a surah");
+      external ? (x.attributes.media_title || "Other audio") : title || (this.compact ? "Quran Library" : "Choose a surah");
     $("#phase").textContent = [
-      state,
-      p.pending ? "Seeking…" : "",
-      p.local && title ? "Downloaded" : "",
-      x?.attributes.friendly_name,
+      external ? "Playing outside Quran Library" : state,
+      !server && p.pending ? "Seeking…" : "",
+      !server && !spinning && p.local && title ? "Downloaded" : "",
+      ...(server ? server.outputs.map((id) => this.h.states[id] ? label(this.h, this.h.states[id]) : id) : [x?.attributes.friendly_name]),
+      p.serverError || server?.error,
     ]
       .filter(Boolean)
       .join(" · ");
-    $("#transport").hidden = !title;
-    $("#prev").disabled = !p.queue[p.index - 1] || loading;
-    $("#next").disabled = !p.queue[p.index + 1] || loading;
+    $("#phase").title = $("#phase").textContent;
+    $("#transport").hidden = !title || external;
+    const items = server ? server.items : p.queue;
+    const index = server ? server.index : p.index;
+    const wraps = server?.mode === "repeat_all" && items.length > 1;
+    $("#prev").disabled = (!wraps && !items[index - 1]) || loading;
+    $("#next").disabled = (!wraps && !items[index + 1]) || loading;
     $("#prev").onclick = () => this.move(-1);
     $("#next").onclick = () => this.move(1);
-    const icon = loading ? "timer-sand" : playing ? "pause" : "play";
+    const icon = playing ? "pause" : "play";
     $("#toggle").hidden = !title;
     $("#toggle").disabled = loading;
-    $("#toggle").setAttribute("aria-label", playing ? "Pause" : "Resume");
+    $("#toggle").setAttribute("aria-busy", String(spinning));
+    $("#toggle").setAttribute("aria-label", spinning ? state : playing ? "Pause" : "Resume");
     $("#toggle ha-icon").setAttribute("icon", "mdi:" + icon);
     $("#toggle").onclick = () => this.toggle();
+    $("#halt").hidden = !title;
+    $("#halt").disabled = loading;
     $("#halt").onclick = () =>
-      this.run(async () => {
+      server ? this.playback("stop") : this.run(async () => {
         ++p.seq;
         p.wasPlaying = false;
         p.upcoming = null;
@@ -1418,8 +1812,10 @@ class QuranPanel extends HTMLElement {
         notify();
       });
     const seek = $("#seek"),
-      enabled = !out || !!(x?.attributes.supported_features & 2);
-    $("#timeline").hidden = !title || !len;
+      enabled = server
+        ? server.outputs.length && server.outputs.every((id) => this.h.states[id]?.attributes.supported_features & 2)
+        : !p.out || !!(x?.attributes.supported_features & 2);
+    $("#timeline").hidden = !title || !len || external;
     if (!this.drag) $("#elapsed").textContent = clock(pos);
     $("#length").textContent = clock(len);
     if (!this.drag) {
@@ -1442,23 +1838,25 @@ class QuranPanel extends HTMLElement {
       this.drag = false;
       this.seek(+seek.value);
     };
-    const id = track?.code + ":" + track?.n;
-    if (this.rowId !== id + icon || this.lastRow !== $("#rows").firstChild) {
-      this.rowId = id + icon;
+    const id = external || (!request && server && !["playing","paused"].includes(server.status)) ? "" : track?.code + ":" + track?.n;
+    const rowId = JSON.stringify([id, icon, index, server?.revision, p.seq, spinning, loading]);
+    if (this.rowId !== rowId || this.lastRow !== $("#rows").firstChild) {
+      this.rowId = rowId;
       this.lastRow = $("#rows").firstChild;
       for (const b of this.shadowRoot.querySelectorAll("[data-track]")) {
-        const active = b.dataset.track === id;
+        const active = b.dataset.track === id && b.matchesQueue();
         b.closest(".row")?.classList.toggle("current", active);
         if (active) b.setAttribute("aria-current", "true");
         else b.removeAttribute("aria-current");
-        b.disabled = active && loading;
+        b.disabled = p.serverBusy || (active && loading);
+        b.setAttribute("aria-busy", String(active && spinning));
         b.querySelector("ha-icon").setAttribute(
           "icon",
           "mdi:" + (active ? icon : "play"),
         );
         b.setAttribute(
           "aria-label",
-          active && playing ? "Pause " + title : b.title,
+          active && spinning ? state + " " + title : active && playing ? "Pause " + title : b.title,
         );
       }
     }

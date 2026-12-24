@@ -15,7 +15,8 @@ with sync_playwright() as p:
           document.body.appendChild(panel);
           window.calls=[]; const profile={favourites:[],history:[]};
           panel.hass={states:{'media_player.test':{entity_id:'media_player.test',attributes:{supported_features:512,friendly_name:'Living room'}}},
-            callService:(...a)=>calls.push(a),callWS:async ({action,code,number})=>{
+            callService:(...a)=>calls.push(a),callWS:async ({type,action,code,number})=>{
+            if(type==='quran_library/player')throw {code:'unknown_command'};
             if(action==='profile')return profile;
             if(action==='favourite'){profile.favourites.push(code);return profile}
             if(action==='played'){profile.history.push({code,n:number,at:100});return profile}

@@ -1,0 +1,21 @@
+name: Isolated Home Assistant checks
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise queues, permissions, offline lookup and voice
+        run: |
+          docker run --rm --network none -v "$PWD:/work:ro" -w /work -e PYTHONPATH=/work -e PYTHONDONTWRITEBYTECODE=1 --entrypoint sh ghcr.io/home-assistant/home-assistant:2026.12.3 -ec '
+            python tests/core_probe.py
+            python tests/engine_core.py
+            python tests/offline.py
+            python tests/voice_test.py --bundle > /tmp/voice_test.py
+            python /tmp/voice_test.py
+          '

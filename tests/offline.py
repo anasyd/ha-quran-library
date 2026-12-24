@@ -1,6 +1,7 @@
 """Exercise saved file lookup after restart with an expired HA catalogue."""
 
 import asyncio
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -24,9 +25,10 @@ async def test():
         )
         store = MagicMock()
         store.async_load = AsyncMock(
-            side_effect=[{"time": 1, "catalog": catalog}, None]
+            side_effect=[{"time": 1, "catalog": catalog}, None, None]
         )
         with (
+            patch.object(q, "register_voice", new=AsyncMock()),
             patch.object(q, "Store", return_value=store),
             patch.object(q, "async_get_clientsession", return_value=None),
             patch.object(q.panel_custom, "async_register_panel", new=AsyncMock()),
@@ -43,6 +45,25 @@ async def test():
             assert (await lib.playback(code, 1))[
                 "media_id"
             ] == "media-source://media_source/local/Quran/sample-r1-001.mp3"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "anullsrc",
+                    "-t",
+                    "1",
+                    "-y",
+                    str(folder / "sample-r1-001.mp3"),
+                ],
+                check=True,
+            )
+            local = await lib.playback(code, 1)
+            assert 0.9 < local["duration"] < 1.2, local
+            print("Local MP3 duration passed")
             print("Offline restart, browser and speaker media lookup passed")
 
 

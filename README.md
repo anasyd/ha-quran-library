@@ -4,6 +4,8 @@ Browse [MP3Quran](https://mp3quran.net/) from a Home Assistant sidebar panel. Se
 
 No account, API key, voice model, or Music Assistant installation is required. This is an independent Home Assistant integration. It uses [MP3Quran’s public API](https://docs.mp3quran.net/play-audio). The first catalogue load and uncached recordings require internet access.
 
+For the experimental Python speaker queue, see the [design](docs/PLAYBACK.md) and [test results and limitations](docs/VALIDATION.md).
+
 ## Install with HACS
 
 1. Open HACS, select the three-dot menu, then **Custom repositories**.
@@ -73,4 +75,6 @@ Starting a surah from a reciter queues that narration in order. A playlist or a 
 
 The book icon on the dashboard opens the reciter at the current surah. The download index is stored in the browser per user and rechecked after downloads and on opening Downloads after 30 seconds. Audio stays in the HA media folder.
 
-Music Assistant Autoplay is a separate per-player setting. It can append similar tracks after the selected queue runs out. For strict recitation order and a clean stop at the end of a playlist or Downloads group, turn off Autoplay for that player. This affects other music played through that Music Assistant player too. Quran Library does not change your Autoplay preference.
+In v0.3.1, Music Assistant Autoplay is a separate per-player setting. It can append similar tracks after the selected queue runs out. For strict recitation order and a clean stop at the end of a playlist or Downloads group, turn off Autoplay for that player. This affects other music played through that Music Assistant player too. Version 0.3.1 leaves that setting alone.
+
+Starting in development build 0.4.0b2 the server queue temporarily turns off the selected player's Music Assistant Autoplay switch when available and enabled. It restores the switch on release. The account starting playback needs permission to control this switch. Check the setting after a power failure or forced restart.

@@ -9,6 +9,9 @@ import voluptuous as vol
 from homeassistant.components import frontend, panel_custom, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from .engine import Engine
+from .voice import register as register_voice
+from .player import Speakers, player_command, profile as player_profile
 from .catalog import Library, filename
 from .listening import Listening, ReciterRequired, ReciterPrompt, pick
 from homeassistant.helpers.storage import Store
@@ -24,6 +27,7 @@ async def async_setup(hass, config):
         [StaticPathConfig(JS, str(Path(__file__).with_name("panel.js")), False)]
     )
     websocket_api.async_register_command(hass, command)
+    websocket_api.async_register_command(hass, player_command)
     return True
 
 
@@ -35,24 +39,43 @@ async def async_setup_entry(hass, entry):
     store = Store(hass, 1, DOMAIN + ".listening")
     lib.listening = Listening(store, await store.async_load())
 
-    async def playback(code, number, browser=False):
+    async def playback(code, number, browser=False, *, local_only=False):
         await lib.catalog()
         if number not in lib.records.get(code, {}).get("numbers", []):
             raise ValueError("Unknown recording")
         if await hass.async_add_executor_job(lib.local, code, number):
             path = f"{quote(key, safe='')}/Quran/{filename(code, number)}"
             result = {"media_id": "media-source://media_source/" + path, "local": True}
+            if not browser:
+                result["duration"] = await hass.async_add_executor_job(
+                    lib.duration, code, number
+                )
             if browser:
                 result["url"] = async_sign_path(
                     hass, "/media/" + path, timedelta(hours=6)
                 )
             return result
-        return {"url": (await lib.audio(code, number))["url"], "local": False}
+        if local_only:
+            raise ValueError("Download missing")
+        audio = await lib.audio(code, number)
+        return {
+            "url": audio["url"],
+            "duration": (audio.get("duration_ms") or 0) / 1000,
+            "local": False,
+        }
 
     lib.playback = playback
+    lib.engine = Engine(lib, Speakers(hass), Store(hass, 1, DOMAIN + ".sessions"))
+    await lib.engine.restore()
 
     async def voice(title, artist, player, context, *, explicit=True):
-        profile = lib.listening.get("household")
+        user = (
+            await hass.auth.async_get_user(context.user_id) if context.user_id else None
+        )
+        if not user:
+            return "A signed-in user is required."
+        owner = player_profile(user)
+        profile = lib.listening.get(owner)
         if not artist and not (profile["favourites"] or profile["history"]):
             return None
         try:
@@ -66,19 +89,20 @@ async def async_setup_entry(hass, entry):
         if not chosen:
             return None
         r, chapter = chosen
-        audio = await playback(r["code"], chapter["n"])
-        await hass.services.async_call(
-            "media_player",
-            "play_media",
+        state = await lib.engine.request(owner, context, {"action": "state"})
+        items = [{"code": r["code"], "n": n} for n in sorted(r["numbers"])]
+        await lib.engine.request(
+            owner,
+            context,
             {
-                "entity_id": player,
-                "media_content_id": audio.get("media_id") or audio["url"],
-                "media_content_type": "music",
+                "action": "start",
+                "source": "reciter",
+                "revision": state["revision"],
+                "items": items,
+                "index": sorted(r["numbers"]).index(chapter["n"]),
+                "outputs": [player],
             },
-            blocking=True,
-            context=context,
         )
-        await lib.listening.update("household", "played", r["code"], chapter["n"])
         return f"Playing Surah {chapter['name']} by {r['name']}."
 
     lib.voice = voice
@@ -88,8 +112,9 @@ async def async_setup_entry(hass, entry):
         "quran-library-panel",
         sidebar_title="Quran Library",
         sidebar_icon="mdi:book-open-page-variant",
-        module_url=JS + "?v=0.3.1",
+        module_url=JS + "?v=0.4.0b2",
     )
+    lib.remove_voice = await register_voice(hass, lib)
     hass.data[DOMAIN] = lib
     return True
 
@@ -97,6 +122,8 @@ async def async_setup_entry(hass, entry):
 async def async_unload_entry(hass, entry):
     lib = hass.data.pop(DOMAIN)
     lib.progress["stop"] = True
+    lib.remove_voice()
+    await lib.engine.close()
     frontend.async_remove_panel(hass, PATH)
     return True
 
@@ -143,6 +170,7 @@ async def download(hass, lib, code, numbers):
                 "profile",
             ]
         ),
+        vol.Optional("local_only"): bool,
         vol.Optional("code", default=""): str,
         vol.Optional("number", default=0): vol.All(int, vol.Range(min=0, max=114)),
     }
@@ -181,7 +209,9 @@ async def command(hass, connection, msg):
                 "stale": lib.stale,
             }
         elif action == "audio":
-            result = await lib.playback(code, n, browser=True)
+            result = await lib.playback(
+                code, n, browser=True, local_only=msg.get("local_only", False)
+            )
         elif action == "status":
             result = {
                 "job": dict(lib.progress) if admin else {},
