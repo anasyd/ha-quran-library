@@ -61,7 +61,7 @@ The panel prefers a single available Music Assistant player. Explicit choices, i
 
 Register the following JavaScript module in dashboard resources, then place the card on a view. Match the version to the installed integration.
 
-    /quran-library-assets/panel.js?v=0.3.1
+    /quran-library-assets/panel.js?v=0.3.1-reconnect1
 
     type: custom:quran-resume-card
 

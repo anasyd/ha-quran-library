@@ -88,7 +88,7 @@ async def async_setup_entry(hass, entry):
         "quran-library-panel",
         sidebar_title="Quran Library",
         sidebar_icon="mdi:book-open-page-variant",
-        module_url=JS + "?v=0.3.1",
+        module_url=JS + "?v=0.3.1-reconnect1",
     )
     hass.data[DOMAIN] = lib
     return True

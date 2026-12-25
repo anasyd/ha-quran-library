@@ -321,7 +321,7 @@ class QuranPanel extends HTMLElement {
  @media(max-width:720px){#transport{width:100%;order:3;justify-content:space-evenly}#timeline{order:4}#out{max-width:43%}nav button{font-size:12px;padding:0 5px}nav ha-icon{--mdc-icon-size:17px} nav button{flex-direction:column;gap:2px;padding:0 2px;font-size:11px}.row .arabic{font-size:17px}.row strong{overflow-wrap:anywhere}}
  :host(.compact){height:auto;background:transparent}
  .compact-only{display:none}
- :host(.compact) :is(header,main,#job,#reload,#out,footer>ha-icon){display:none}
+ :host(.compact) :is(header,main,#job,#out,footer>ha-icon){display:none}
  :host(.compact) footer{position:static;width:100%;padding:14px;box-shadow:none;gap:6px}
  :host(.compact) .compact-only{display:flex;color:var(--mint)}
  :host(.compact) #transport{width:auto;order:0}
@@ -428,7 +428,9 @@ class QuranPanel extends HTMLElement {
       });
   }
   set hass(hass) {
+    const reconnect = this.h && this.h.connection !== hass.connection;
     this.h = hass;
+    if (reconnect && !this.data && !this.loading) this.started = false;
     bindUser(hass);
     player.owner = this;
     progress();
@@ -523,13 +525,30 @@ class QuranPanel extends HTMLElement {
     this.observer?.disconnect();
     window.removeEventListener("quran-player-change", this.onPlayer);
   }
-  req(action, code = this.rec?.code, number = 0) {
-    return this.h.callWS({
+  async req(action, code = this.rec?.code, number = 0) {
+    const request = {
       type: "quran_library/request",
       action,
       code: code || "",
       number,
-    });
+    };
+    // HA may accept a socket before this integration registers its commands.
+    // Retry startup reads only. Never repeat playback or library changes.
+    const read = action === "catalog" || action === "profile";
+    const connection = this.h.connection;
+    const user = this.h.user?.id;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.h.callWS(request);
+      } catch (error) {
+        if (error?.code !== "unknown_command" || !read) throw error;
+        if (attempt >= 4 || !this.isConnected)
+          throw new Error("Quran Library is unavailable. Retry when Home Assistant is ready.");
+        await new Promise(resolve => setTimeout(resolve, 500 * 2 ** attempt));
+        if (!this.isConnected || this.h.user?.id !== user || this.h.connection !== connection)
+          throw new Error("Connection changed. Retry to reload Quran Library.");
+      }
+    }
   }
   async run(fn) {
     this.$("#msg").textContent = "";
