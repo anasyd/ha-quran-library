@@ -112,7 +112,7 @@ async def async_setup_entry(hass, entry):
         "quran-library-panel",
         sidebar_title="Quran Library",
         sidebar_icon="mdi:book-open-page-variant",
-        module_url=JS + "?v=0.4.0b2",
+        module_url=JS + "?v=0.4.0b2-reconnect1",
     )
     lib.remove_voice = await register_voice(hass, lib)
     hass.data[DOMAIN] = lib
